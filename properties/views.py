@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from core.metrics import IMAGE_UPLOADS, PROPERTIES_CREATED, PROPERTIES_SOLD
 from core.pagination import paginated_response
 from core.throttles import UploadThrottle
 from inquiries.models import Inquiry
@@ -52,7 +53,7 @@ def _parse_price(raw, name):
     try:
         value = Decimal(raw)
     except InvalidOperation:
-        raise ValidationError({name: 'Must be a number.'})
+        raise ValidationError({name: 'Must be a number.'}) from None
     if not value.is_finite() or value < 0:
         raise ValidationError({name: 'Must be a non-negative number.'})
     return value
@@ -138,6 +139,7 @@ def create_property(request):
     if serializer.is_valid():
         # owner always comes from the token, never from the request body
         serializer.save(owner=request.user)
+        PROPERTIES_CREATED.inc()
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -164,6 +166,7 @@ def upload_property_image(request):
         )
 
     serializer.save()
+    IMAGE_UPLOADS.inc()
     return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -216,6 +219,7 @@ def mark_property_sold(request, pk):
 
     property_obj.status = 'sold'
     property_obj.save(update_fields=['status', 'updated_at'])
+    PROPERTIES_SOLD.inc()
 
     return Response({'message': 'Property marked as sold'})
 

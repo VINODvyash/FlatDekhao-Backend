@@ -39,7 +39,7 @@ DEBUG = env_bool('DEBUG', True)  # set DEBUG=False in production
 SECRET_KEY = os.environ.get('SECRET_KEY')
 if not SECRET_KEY:
     if DEBUG:
-        SECRET_KEY = 'dev-only-insecure-key-do-not-use-in-production'  # nosec B105
+        SECRET_KEY = 'dev-only-insecure-key-do-not-use-in-production'  # nosec B105  # noqa: S105
     else:
         raise ImproperlyConfigured('SECRET_KEY environment variable is required when DEBUG=False.')
 
@@ -65,6 +65,7 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     'drf_yasg',
+    'django_prometheus',
 
     'accounts',
     'properties',
@@ -73,6 +74,8 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    'django_prometheus.middleware.PrometheusBeforeMiddleware',
+    'core.observability.RequestIDMiddleware',
     # FIX W8: corsheaders was installed but its middleware was never added,
     # so browsers on another origin (React/Vue frontend) were blocked.
     'corsheaders.middleware.CorsMiddleware',
@@ -83,6 +86,8 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    'core.observability.AccessLogMiddleware',
+    'django_prometheus.middleware.PrometheusAfterMiddleware',
 ]
 
 if not DEBUG:
@@ -118,7 +123,7 @@ WSGI_APPLICATION = 'core.wsgi.application'
 if os.environ.get('DB_NAME'):
     DATABASES = {
         'default': {
-            'ENGINE': 'django.db.backends.postgresql',
+            'ENGINE': 'django_prometheus.db.backends.postgresql',
             'NAME': os.environ['DB_NAME'],
             'USER': os.environ.get('DB_USER', ''),
             'PASSWORD': os.environ.get('DB_PASSWORD', ''),
@@ -129,7 +134,7 @@ if os.environ.get('DB_NAME'):
 else:
     DATABASES = {
         'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
+            'ENGINE': 'django_prometheus.db.backends.sqlite3',
             'NAME': BASE_DIR / 'db.sqlite3',
         }
     }
@@ -172,6 +177,22 @@ if not DEBUG:
         'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
         'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage'},
     }
+
+
+# Cache
+# FIX O1: the default cache is per-process memory. With several gunicorn workers each
+# worker kept its own rate-limit counters, so a limit of 60/hour was really 60 x workers.
+# Set REDIS_URL so every worker (and every container) shares one counter.
+REDIS_URL = os.environ.get('REDIS_URL', '')
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+        }
+    }
+else:
+    CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 
 
 # --------------------------------------------------------------------------
@@ -239,6 +260,8 @@ if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_SSL_REDIRECT = env_bool('SECURE_SSL_REDIRECT', True)
+    # Probes and the Prometheus scraper talk to the container over plain HTTP.
+    SECURE_REDIRECT_EXEMPT = [r'^health/', r'^metrics$']
     SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', str(60 * 60 * 24 * 365)))
     SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', False)
     SECURE_HSTS_PRELOAD = False
@@ -246,3 +269,55 @@ if not DEBUG:
     # terminates TLS and sends X-Forwarded-Proto.
     if env_bool('BEHIND_PROXY', False):
         SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+# HSTS includeSubDomains and preload are deliberate opt-ins: preload is very hard to undo and
+# includeSubDomains breaks any subdomain that is not HTTPS. Turn them on via env when you are sure.
+SILENCED_SYSTEM_CHECKS = ['security.W005', 'security.W021']
+
+
+# --------------------------------------------------------------------------
+# Observability: logging, metrics, error tracking
+# --------------------------------------------------------------------------
+# /metrics is closed in production unless METRICS_TOKEN is set (then Bearer auth).
+METRICS_TOKEN = os.environ.get('METRICS_TOKEN', '')
+
+LOG_LEVEL = os.environ.get('LOG_LEVEL', 'INFO').upper()
+LOG_FORMAT = os.environ.get('LOG_FORMAT', 'text' if DEBUG else 'json')  # json | text
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {'request_id': {'()': 'core.observability.RequestIDFilter'}},
+    'formatters': {
+        'json': {'()': 'core.observability.JSONFormatter'},
+        'text': {'format': '%(asctime)s %(levelname)s [%(request_id)s] %(name)s: %(message)s'},
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'filters': ['request_id'],
+            'formatter': 'json' if LOG_FORMAT == 'json' else 'text',
+        },
+    },
+    'root': {'handlers': ['console'], 'level': LOG_LEVEL},
+    'loggers': {
+        'django.request': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+        'django.security': {'handlers': ['console'], 'level': 'WARNING', 'propagate': False},
+        'flatdekhao.access': {'handlers': ['console'], 'level': 'INFO', 'propagate': False},
+    },
+}
+
+# Error tracking (optional): set SENTRY_DSN to enable. No personal data is sent.
+SENTRY_DSN = os.environ.get('SENTRY_DSN', '')
+if SENTRY_DSN:
+    import sentry_sdk
+    from sentry_sdk.integrations.django import DjangoIntegration
+
+    sentry_sdk.init(
+        dsn=SENTRY_DSN,
+        integrations=[DjangoIntegration()],
+        environment=os.environ.get('SENTRY_ENVIRONMENT', 'production' if not DEBUG else 'development'),
+        release=os.environ.get('RELEASE', ''),
+        traces_sample_rate=float(os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '0.1')),
+        send_default_pii=False,
+    )

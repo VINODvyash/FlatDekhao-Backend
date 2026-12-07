@@ -9,6 +9,7 @@ from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken, Ou
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
+from core.metrics import LOGIN_FAILURES, USER_REGISTRATIONS
 from core.throttles import LoginThrottle, PasswordThrottle, RegisterThrottle
 
 from .serializers import RegisterSerializer
@@ -22,6 +23,7 @@ def register_user(request):
 
     if serializer.is_valid():
         user = serializer.save()
+        USER_REGISTRATIONS.labels(role=user.role).inc()
         # FIX W4: a created resource should answer 201, not 200.
         return Response(
             {
@@ -47,6 +49,13 @@ class LoginView(TokenObtainPairView):
     """
 
     throttle_classes = [LoginThrottle]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        # DRF converts the authentication error into a 401 after post() returns,
+        # so the failure is only visible here.
+        if request.method == 'POST' and response.status_code == 401:
+            LOGIN_FAILURES.inc()
+        return super().finalize_response(request, response, *args, **kwargs)
 
 
 @api_view(['POST'])

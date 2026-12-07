@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"   # weekly: catches newly published vulnerabilities even when nobody pushes
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint, test, coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt ruff coverage
+      - name: Lint
+        run: ruff check .
+      - name: Migrations are up to date
+        run: python manage.py makemigrations --check --dry-run
+      - name: Tests with coverage
+        run: |
+          coverage run manage.py test
+          coverage report --fail-under=90
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt bandit pip-audit
+      - name: Static analysis (bandit)
+        run: bandit -q -r accounts properties inquiries favorites core -x "*/tests.py,*/migrations/*,core/testing.py"
+      - name: Known vulnerabilities in dependencies
+        run: pip-audit -r requirements.txt
+      - name: Django production checklist (fails on any warning)
+        env:
+          DEBUG: "False"
+          SECRET_KEY: ci-only-key-0123456789-abcdefghijklmnopqrstuvwxyz-0123456789
+          ALLOWED_HOSTS: example.com
+          BEHIND_PROXY: "True"
+        run: python manage.py check --deploy --fail-level WARNING
+
+  docker:
+    name: Docker image and compose file
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: flatdekhao:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Validate compose file
+        run: |
+          printf 'SECRET_KEY=x\nMETRICS_TOKEN=x\nDB_PASSWORD=x\nGRAFANA_PASSWORD=x\n' > .env
+          docker compose config -q
+      - name: Container starts and reports ready
+        run: |
+          docker run -d --name api -p 8000:8000 \
+            -e DEBUG=False -e SECRET_KEY=ci-only-key-0123456789-abcdefghijklmnopqrstuvwxyz \
+            -e ALLOWED_HOSTS=localhost,127.0.0.1 -e SECURE_SSL_REDIRECT=False flatdekhao:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health/ready/ && exit 0
+            sleep 2
+          done
+          docker logs api
+          exit 1

@@ -100,8 +100,9 @@ class LoginAndTokenTests(BaseAPITestCase):
     def test_login_is_rate_limited(self):
         make_user('vinod')
         with patch.dict(LoginThrottle.THROTTLE_RATES, {'login': '3/min'}):
+            bad_login = {'username': 'vinod', 'password': 'bad'}
             codes = [
-                self.client.post('/api/accounts/login/', {'username': 'vinod', 'password': 'bad'}, format='json').status_code
+                self.client.post('/api/accounts/login/', bad_login, format='json').status_code
                 for _ in range(4)
             ]
         self.assertEqual(codes, [401, 401, 401, 429])

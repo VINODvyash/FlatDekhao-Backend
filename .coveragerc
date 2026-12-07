@@ -1,0 +1,20 @@
+[run]
+source = .
+branch = True
+omit =
+    */migrations/*
+    */tests.py
+    core/testing.py
+    manage.py
+    core/wsgi.py
+    core/asgi.py
+    venv/*
+    */site-packages/*
+    gunicorn.conf.py
+
+[report]
+show_missing = True
+skip_covered = False
+exclude_lines =
+    pragma: no cover
+    if __name__ == .__main__.:

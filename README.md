@@ -191,6 +191,46 @@ python manage.py runserver
 
 Roles: `owner` and `tenant` can self-register; only owners (and admins) can create listings. `admin` accounts are created with `createsuperuser` / the Django admin.
 
+## Run everything with Docker (API + PostgreSQL + Redis + Prometheus + Grafana)
+
+```bash
+cp .env.example .env
+# edit .env: set SECRET_KEY, METRICS_TOKEN, DB_PASSWORD, GRAFANA_PASSWORD
+docker compose up --build
+```
+
+| What | Where |
+|---|---|
+| API | http://localhost:8000/api/ |
+| Liveness / readiness | http://localhost:8000/health/live/ , `/health/ready/` |
+| Prometheus + alerts | http://localhost:9090 |
+| Grafana dashboard "FlatDekhao API" | http://localhost:3001 (user `admin`, password = `GRAFANA_PASSWORD`) |
+
+## Monitoring and observability
+
+* **Health checks:** `/health/live/` (process is up) and `/health/ready/` (database and cache reachable, returns 503 otherwise). The Docker image uses the first as its `HEALTHCHECK`.
+* **Metrics (Prometheus):** `/metrics` exposes request rate, status codes, latency histograms per view, database query counts and durations, plus business counters (registrations, listings created, listings sold, inquiries, image uploads, failed logins). In production it is disabled unless `METRICS_TOKEN` is set, and then needs `Authorization: Bearer <token>`. Works across all gunicorn workers (multiprocess mode).
+* **Alerts** (`monitoring/alerts.yml`): API down, 5xx above 5%, p95 latency above 1 s, failed-login spike, sustained rate limiting, many 401/403.
+* **Dashboard** (`monitoring/grafana/dashboards/flatdekhao-api.json`): 13 panels, provisioned automatically.
+* **Structured logs:** one JSON object per line (`LOG_FORMAT=json`, default in production). Every request gets an `X-Request-ID` that appears in the response header and in every log line it produced, so one id finds the whole story. Query strings, bodies, passwords and tokens are never logged.
+* **Error tracking:** set `SENTRY_DSN` to send unhandled exceptions to Sentry (no personal data is sent).
+* **Shared rate limiting:** set `REDIS_URL` so all workers share one set of rate-limit counters.
+
+## Development workflow
+
+```bash
+make install     # dependencies + ruff, coverage, bandit, pip-audit
+make test        # API test suite
+make cov         # tests + coverage (CI requires >= 90%)
+make lint        # ruff
+make audit       # bandit + pip-audit
+make deploy-check
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs lint, migrations check, tests with coverage, bandit, pip-audit, the Django production checklist, a Docker build and a container start-up check on every push and pull request, and weekly. Dependabot opens weekly update pull requests.
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for what to build next.
+
 ## Security
 
 * JWT access tokens last 30 min; refresh tokens rotate on every use and are blacklisted after use, on logout and on password change

@@ -44,7 +44,7 @@ class RegisterSerializer(serializers.ModelSerializer):
         try:
             validate_password(attrs['password'], user=candidate)
         except DjangoValidationError as exc:
-            raise serializers.ValidationError({'password': list(exc.messages)})
+            raise serializers.ValidationError({'password': list(exc.messages)}) from exc
         return attrs
 
     def create(self, validated_data):

@@ -411,7 +411,6 @@ class ImageHardeningTests(ImageTestBase):
         self.assertIn('image', r.data)
 
     def test_stored_filename_is_random_not_client_controlled(self):
-        import re
         r = self.upload(name='../../../etc/evil.png')
         self.assertEqual(r.status_code, 201, r.data)
         stored = PropertyImage.objects.get().image.name
@@ -426,6 +425,7 @@ class ImageHardeningTests(ImageTestBase):
 
     def test_upload_is_rate_limited(self):
         from unittest.mock import patch
+
         from core.throttles import UploadThrottle
         with patch.dict(UploadThrottle.THROTTLE_RATES, {'upload': '1/min'}):
             codes = [self.upload().status_code for _ in range(2)]
