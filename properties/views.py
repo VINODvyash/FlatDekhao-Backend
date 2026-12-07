@@ -1,377 +1,243 @@
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework.permissions import IsAuthenticatedOrReadOnly
-from rest_framework.response import Response
+from decimal import Decimal, InvalidOperation
+
+from django.db.models import Count, Q
 from rest_framework import status
-from .models import Property, PropertyImage
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
 
-from .serializers import (
-    PropertySerializer,
-    PropertyImageSerializer
-)
-from django.db.models import Q
-
-# from rest_framework.permissions import IsAuthenticated
-from rest_framework.decorators import permission_classes
+from core.pagination import paginated_response
+from core.throttles import UploadThrottle
 from inquiries.models import Inquiry
-from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import (
-    IsAuthenticated,
-    IsAuthenticatedOrReadOnly,
-    AllowAny
-)
 
-from rest_framework.decorators import permission_classes
+from .models import Property
+from .serializers import PropertyImageUploadSerializer, PropertySerializer
+
+MAX_IMAGES_PER_PROPERTY = 10
+
+SORT_OPTIONS = {
+    'price_low': 'price',
+    'price_high': '-price',
+    'newest': '-created_at',
+    'oldest': 'created_at',
+}
 
 
-#Property list
+# ---------------------------------------------------------------- helpers
+
+def _not_found():
+    return Response({'error': 'Property not found'}, status=status.HTTP_404_NOT_FOUND)
+
+
+def _get_property(pk):
+    """Return (property, None) or (None, 404 response).
+
+    FIX W3: every view used `except Property.DoesNotExists` (note the extra 's').
+    That attribute does not exist, so a missing id raised AttributeError and the
+    API answered 500 instead of 404.
+    """
+    try:
+        return Property.objects.get(pk=pk), None
+    except Property.DoesNotExist:
+        return None, _not_found()
+
+
+def _can_list_properties(user):
+    # FIX W7: 'role' existed but nothing enforced it, so tenants could post listings.
+    return user.is_superuser or user.role in ('owner', 'admin')
+
+
+def _parse_price(raw, name):
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ValidationError({name: 'Must be a number.'})
+    if not value.is_finite() or value < 0:
+        raise ValidationError({name: 'Must be a non-negative number.'})
+    return value
+
+
+# ------------------------------------------------------------------ views
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def property_list(request):
-    properties = Property.objects.filter() #.order_by('-created_at')
+    """Public listing with search, filters, price range, sorting and pagination.
 
-    #SEARCH
-    search = request.GET.get('search')
+    FIX W1: `property_list` was defined twice in this file. Python keeps the last
+    definition, which
+      * filtered on status='avaliable' (typo) -> always returned an empty list,
+      * used `city_icontains` (one underscore) -> HTTP 500 when ?city= was sent,
+      * applied the `state` filter to the city column,
+    and the first definition (search, price range, sorting) was dead code that
+    also had typos (`main_price`, `price_get`, `request.GET('max_price')`).
+    """
+    params = request.query_params
 
+    # FIX W11: prefetch images so listing N properties is not 1 + N queries.
+    queryset = Property.objects.filter(status='available').prefetch_related('images')
+
+    search = params.get('search')
     if search:
-        properties = properties.filter(
-            Q(title__icontains=search) |
-            Q(city__icontains=search) |
-            Q(sector__icontains=search)
+        queryset = queryset.filter(
+            Q(title__icontains=search)
+            | Q(city__icontains=search)
+            | Q(sector__icontains=search)
+            | Q(area__icontains=search)
         )
 
-          # -------------------------------
-    # FILTER : STATE
-    # -------------------------------
+    for field in ('state', 'city', 'area', 'property_type', 'listing_type'):
+        value = params.get(field)
+        if value:
+            queryset = queryset.filter(**{f'{field}__iexact': value})
 
-    state = request.GET.get('state')
+    min_price = params.get('min_price')
+    max_price = params.get('max_price')
+    low = _parse_price(min_price, 'min_price') if min_price else None
+    high = _parse_price(max_price, 'max_price') if max_price else None
+    if low is not None and high is not None and low > high:
+        raise ValidationError({'min_price': 'min_price cannot be greater than max_price.'})
+    if low is not None:
+        queryset = queryset.filter(price__gte=low)
+    if high is not None:
+        queryset = queryset.filter(price__lte=high)
 
-    if state:
-        properties = properties.filter(
-            state__iexact=state
-        )
+    sort = params.get('sort', 'newest')
+    if sort not in SORT_OPTIONS:
+        raise ValidationError({'sort': f'Choose one of: {", ".join(SORT_OPTIONS)}.'})
+    queryset = queryset.order_by(SORT_OPTIONS[sort], '-id')
 
-    # -------------------------------
-    # FILTER : CITY
-    # -------------------------------
+    return paginated_response(queryset, request, PropertySerializer)
 
-    city = request.GET.get('city')
-
-    if city:
-        properties = properties.filter(
-            city__iexact=city
-        )
-
-
-        #FILTER: Listing type(rent or sale)
-    listing_type = request.GET.get('listing_type')
-
-    # if listing_type:
-    #     properties = properties.filter(listing_type=listing_type)
-
-    #     #FILTER: Price range
-    #     min_price = request.GET.get('min_price')
-    #     max_price = request.GET.get('max_price')
-
-    #     if min_price and max_price:
-    #         properties = properties.filter(
-    #             price_gte=min_price,
-    #             price_lte=max_price
-
-    #         )
-
-
-    min_price = request.GET.get('main_price')
-    max_price = request.GET('max_price')
-
-    if min_price:
-        properties = properties.filter(
-            price_get=max_price
-        )
-
-                    #SORTING
-        sort = request.GET.get('sort')
-
-        if sort == 'price_low':
-            properties = properties.order_by('price')
-
-        elif sort == 'price_high':
-            properties = properties.order_by('-price')
-
-        elif sort == 'newest':
-            properties = properties.order_by('-id')
-
-
-        serializer = PropertySerializer(properties, many=True)
-        return Response(serializer.data)
-
-
-
-
-
-
-#Property detail
 
 @api_view(['GET'])
+@permission_classes([AllowAny])  # FIX W2: detail was private (default IsAuthenticated)
 def property_detail(request, pk):
+    # FIX W2: the old body called paginator.paginate_query (no such method; the
+    # real one is paginate_queryset) on a single object, so it could never succeed.
     try:
-        property = Property.objects.get(id=pk)
-    except Property.DoesNotExists:
-        return Response(
-            {'error': 'Property not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-    
-    paginator = PageNumberPagination()
-    paginator.page_size = 5
+        property_obj = Property.objects.prefetch_related('images').get(pk=pk)
+    except Property.DoesNotExist:
+        return _not_found()
 
-    result_page = paginator.paginate_query(
-        property,
-        request
-    )
+    return Response(PropertySerializer(property_obj, context={'request': request}).data)
 
-
-    serializer = PropertySerializer(
-        result_page,
-        many=True
-    )
-
-    return paginator.get_paginated_response(
-        serializer.data
-    )
-    
-    
-    # serializer = PropertySerializer(property)
-    # return Response(serializer.data)
-
-
-
-
-
-#Create property
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def create_property(request):
+    if not _can_list_properties(request.user):
+        return Response(
+            {'error': 'Only owners can create listings.'},
+            status=status.HTTP_403_FORBIDDEN,
+        )
 
-    serializer = PropertySerializer(
-        data=request.data,
-    )
+    serializer = PropertySerializer(data=request.data, context={'request': request})
 
     if serializer.is_valid():
+        # owner always comes from the token, never from the request body
         serializer.save(owner=request.user)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-        return Response(
-            serializer.data,
-            status=status.HTTP_201_CREATED
-        )
-    
-    return Response(
-        serializer.errors,
-        status=status.HTTP_400_BAD_REQUEST
-    )
-        
+    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-
-
-#Upload property image
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
+@throttle_classes([UploadThrottle])  # FIX S7: uploads are the most expensive request
 def upload_property_image(request):
-    serializer = PropertyImageSerializer(
-        data=request.data
-    )
+    serializer = PropertyImageUploadSerializer(data=request.data, context={'request': request})
+    serializer.is_valid(raise_exception=True)
 
-    if serializer.is_valid():
-        serializer.save()
+    property_obj = serializer.validated_data['property']
 
+    # FIX W6: there was no ownership check, so any logged-in user could attach
+    # images to anybody's listing.
+    if property_obj.owner != request.user:
+        return Response({'error': 'you are not allowed'}, status=status.HTTP_403_FORBIDDEN)
+
+    if property_obj.images.count() >= MAX_IMAGES_PER_PROPERTY:
         return Response(
-            serializer.data,
-            status=status.HTTP_201_CREATED
+            {'error': f'A property can have at most {MAX_IMAGES_PER_PROPERTY} images.'},
+            status=status.HTTP_400_BAD_REQUEST,
         )
-    
-    return Response(
-        serializer.errors,
-        status=status.HTTP_400_BAD_REQUEST
-    )
+
+    serializer.save()
+    return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-
-#Update property
-
-@api_view(['PUT'])
-@permission_classes([IsAuthenticatedOrReadOnly])
+# FIX W15: the view used PUT with partial=True, i.e. PATCH semantics under a PUT
+# verb. Both verbs are accepted now and both are partial updates.
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
 def update_property(request, pk):
-    try:
-        property = Property.objects.get(id=pk)
-    except Property.DoesNotExists:
-        return Response(
-            {'error': 'Property not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-    
-#OWNER CHECK
-    if property.owner != request.user:
-        return Response(
-            {'error': 'you are not allowed'},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    property_obj, error = _get_property(pk)
+    if error:
+        return error
+
+    if property_obj.owner != request.user:
+        return Response({'error': 'you are not allowed'}, status=status.HTTP_403_FORBIDDEN)
+
     serializer = PropertySerializer(
-        property,
-        data=request.data,
-        partial=True
+        property_obj, data=request.data, partial=True, context={'request': request}
     )
 
     if serializer.is_valid():
         serializer.save()
         return Response(serializer.data)
-    
-    return Response(
-        serializer.errors,
-        status=status.HTTP_400_BAD_REQUEST
-    )
+
+    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
-#DELETE PROPERTY
 @api_view(['DELETE'])
-@permission_classes([IsAuthenticatedOrReadOnly])
+@permission_classes([IsAuthenticated])
 def delete_property(request, pk):
-    try:
-        property = Property.objects.get(id=pk)
-    except Property.DoesNotExists:
-        return Response(
-            {'error': 'Property not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-    
-    #OWNER CHECK
-    if property.owner != request.user:
-        return Response(
-            {'error': 'you are not allowed'},
-            status=status.HTTP_403_FORBIDDEN
-        )
-    property.delete()
-    return Response(
-        {'message': 'Property deleted succesfully'},
-    )
+    property_obj, error = _get_property(pk)
+    if error:
+        return error
 
+    if property_obj.owner != request.user:
+        return Response({'error': 'you are not allowed'}, status=status.HTTP_403_FORBIDDEN)
 
+    property_obj.delete()
+    return Response({'message': 'Property deleted successfully'})
 
-#Property list
-
-@api_view(['GET'])
-@permission_classes([AllowAny])
-def property_list(request):
-
-    state = request.GET.get('state')
-    city = request.GET.get('city')
-    area = request.GET.get('area')
-    properties = Property.objects.filter(
-        status='avaliable',
-    )
-
-    if state:
-        properties = properties.filter(
-            city_icontains=state
-        )
-
-    if city:
-        properties = properties.filter(
-            city_icontains=city
-        )
-
-    if area:
-        properties = properties.filter(
-            area_icontains=area
-        )
-
-    serializer = PropertySerializer(
-        properties,
-        many=True
-    )
-
-    return Response(serializer.data)
-
-
-
-#Mark property as sold
 
 @api_view(['PUT'])
 @permission_classes([IsAuthenticated])
-def mark_property_sold(request,pk):
-    
-    try:
-        property = Property.objects.get(id=pk)
+def mark_property_sold(request, pk):
+    property_obj, error = _get_property(pk)
+    if error:
+        return error
 
-    except Property.DoesNotExists:
+    if property_obj.owner != request.user:
+        return Response({'error': 'Unauthorized'}, status=status.HTTP_403_FORBIDDEN)
 
-        return Response(
-            {"error": "Property not found"},
-            status=404
-        )
-    
-    if property.owner != request.user:
-        return Response(
-            {"error": "Unauthorized"},
-            status=403
-        )
-    
-    property.status = 'sold'
+    property_obj.status = 'sold'
+    property_obj.save(update_fields=['status', 'updated_at'])
 
-    property.save()
+    return Response({'message': 'Property marked as sold'})
 
-    return Response({
-        "message": "Property marked as sold"
-    })
-
-
-#Owner dashboard  
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def owner_dashboard(request):
-
     owner = request.user
-    total_properties =  Property.objects.filter(
-        owner=owner
 
-    ).count()
-
-    available_properties = Property.objects.filter(
-        owner=owner,
-        status='available'
-    ).count()
-
-    sold_properties = Property.objects.filter(
-        owner=owner,
-        status='sold'
-    ).count()
-
-    total_inquiries = Inquiry.objects.filter(
-        property__owner=owner
-    ).count()
-
-    return Response({
-        "total_properties": total_properties,
-        "available_properties": available_properties,
-        "sold_properties": sold_properties,
-        "total_inquiries": total_inquiries
-    })
-     
-
-@api_view(['GET'])
-def recent_properties(request):
-
-    properties = Property.objects.filter()
-
-    serializer = PropertySerializer(
-        properties,
-        many=True
+    # one aggregate query instead of three separate COUNT queries
+    stats = Property.objects.filter(owner=owner).aggregate(
+        total=Count('id'),
+        available=Count('id', filter=Q(status='available')),
+        sold=Count('id', filter=Q(status='sold')),
     )
 
-    return Response(serializer.data)
+    return Response({
+        'total_properties': stats['total'],
+        'available_properties': stats['available'],
+        'sold_properties': stats['sold'],
+        'total_inquiries': Inquiry.objects.filter(property__owner=owner).count(),
+    })
 
-
-
-# Create your views here.
+# FIX W14: removed `recent_properties`: it was never routed and returned every
+# property (including sold ones) with no pagination.
