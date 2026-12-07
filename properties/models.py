@@ -2,6 +2,8 @@
 from django.db import models
 from accounts.models import User
 
+from .utils import property_image_path
+
 
 class Property(models.Model):
 
@@ -80,6 +82,15 @@ class Property(models.Model):
         default='available'
     )
 
+    class Meta:
+        # FIX W13: the list endpoint filters on status/city/price but none of
+        # those columns were indexed, so every search was a full table scan.
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['status', 'city'], name='prop_status_city_idx'),
+            models.Index(fields=['price'], name='prop_price_idx'),
+        ]
+
 
     def __str__(self):
         return self.title
@@ -93,40 +104,9 @@ class PropertyImage(models.Model):
     )
 
     image = models.ImageField(
-        upload_to='property_images/'
+        upload_to=property_image_path
     )
 
     def __str__(self):
         return self.property.title
 
-
-# class Inquiry(models.Model):
-
-#     property = models.ForeignKey(
-
-    
-#     Property,
-#     on_delete=models.CASCADE,
-#     related_name='inquiries'
-# )
-    
-#     customer_name = models.CharField(max_length=100)
-#     phone = models.CharField(max_length=15)
-#     email = models.EmailField(
-#         blank=True,
-#         null=True
-#     )
-
-#     message = models.TextField()
-#     created_at = models.DateTimeField(
-#         auto_now_add = True
-#     )
-
-#     def __str__(self):
-#         return self.customer_name
-
-
-# Create your models here.
-
-
- 
