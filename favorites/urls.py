@@ -1,10 +1,6 @@
 from django.urls import path
-from .views import (
-    
-    add_favorite,
-    my_favorites,
-    remove_favorite
-)
+
+from .views import add_favorite, my_favorites, remove_favorite
 
 urlpatterns = [
     path('add/<int:property_id>/', add_favorite),

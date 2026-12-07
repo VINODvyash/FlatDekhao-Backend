@@ -5,7 +5,12 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
+from core import health
+
 urlpatterns = [
+    path('health/live/', health.liveness, name='health-live'),
+    path('health/ready/', health.readiness, name='health-ready'),
+    path('metrics', health.metrics, name='metrics'),
     path(settings.ADMIN_URL, admin.site.urls),
     path('api/accounts/', include('accounts.urls')),
     path('api/properties/', include('properties.urls')),

@@ -1,6 +1,8 @@
 from django.db import models
+
 from accounts.models import User
 from properties.models import Property
+
 
 class Favorite(models.Model):
     user = models.ForeignKey(

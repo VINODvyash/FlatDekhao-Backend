@@ -3,6 +3,7 @@ from rest_framework.decorators import api_view, permission_classes, throttle_cla
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from core.metrics import INQUIRIES_CREATED
 from core.pagination import paginated_response
 from core.throttles import InquiryThrottle
 
@@ -18,6 +19,7 @@ def create_inquiry(request):
 
     if serializer.is_valid():
         serializer.save()
+        INQUIRIES_CREATED.inc()
         return Response(
             {'message': 'Inquiry submitted successfully'},
             status=status.HTTP_201_CREATED,

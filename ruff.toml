@@ -1,0 +1,14 @@
+target-version = "py313"
+line-length = 120
+extend-exclude = ["*/migrations/*", "staticfiles", "media"]
+
+[lint]
+# E/F: pycodestyle + pyflakes, I: import order, B: bugbear, S: bandit-style security,
+# DJ: django, UP: pyupgrade, BLE: blind except
+select = ["E", "F", "W", "I", "B", "S", "DJ", "UP", "BLE"]
+ignore = ["DJ001"]  # nullable CharField is intentional for optional phone / email
+
+[lint.per-file-ignores]
+"*/tests.py" = ["S101", "S105", "S106", "E402", "B017"]
+"core/testing.py" = ["S105", "S106"]
+"core/tests.py" = ["S101", "S105", "S106", "E402"]

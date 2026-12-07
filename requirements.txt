@@ -1,6 +1,6 @@
 # Pinned to versions that pass `pip-audit` (checked 2026-12-07).
-# Re-run `pip-audit -r requirements.txt` regularly.
-Django==6.1.4
+# Re-run `pip-audit -r requirements.txt` regularly (CI does it on every push).
+Django==6.0.11
 djangorestframework==3.18.3
 djangorestframework_simplejwt==5.5.1
 django-cors-headers==4.9.0
@@ -10,6 +10,14 @@ whitenoise==6.12.0
 pillow==13.0.0
 psycopg2-binary==2.9.13
 python-dotenv==1.2.4
+
+# observability (django-prometheus 2.5.0 supports Django < 6.1, so Django stays on 6.0.x until it is updated)
+django-prometheus==2.5.0
+prometheus_client==0.26.0
+sentry-sdk==3.0.2
+
+# shared cache for rate limiting
+redis==8.2.0
 
 # transitive dependencies, pinned so audits are reproducible
 asgiref==3.13.0
@@ -22,3 +30,5 @@ packaging==26.3
 inflection==0.6.1
 uritemplate==4.2.0
 six==1.17.0
+urllib3==2.8.0
+certifi==2026.11.20

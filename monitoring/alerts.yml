@@ -1,0 +1,55 @@
+groups:
+  - name: flatdekhao-api
+    rules:
+      - alert: ApiDown
+        expr: up{job="flatdekhao-api"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "FlatDekhao API is down"
+          description: "Prometheus cannot scrape the API (check /health/ready/ and container logs)."
+
+      - alert: HighServerErrorRate
+        expr: |
+          sum(rate(django_http_responses_total_by_status_total{status=~"5.."}[5m]))
+            /
+          clamp_min(sum(rate(django_http_responses_total_by_status_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 5% of responses are 5xx"
+          description: "Server error ratio over the last 5 minutes: {{ $value | humanizePercentage }}."
+
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(django_http_requests_latency_seconds_by_view_method_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 request latency above 1 second"
+          description: "p95 latency is {{ $value | humanizeDuration }}."
+
+      - alert: LoginFailureSpike
+        expr: sum(rate(flatdekhao_login_failures_total[5m])) > 0.5
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Unusually many failed logins"
+          description: "More than 30 failed logins per minute for 5 minutes: possible credential stuffing."
+
+      - alert: ThrottlingActive
+        expr: sum(rate(django_http_responses_total_by_status_total{status="429"}[5m])) > 0.2
+        for: 10m
+        labels: {severity: info}
+        annotations:
+          summary: "Clients are being rate limited"
+          description: "Sustained 429 responses: either abuse or limits that are too low."
+
+      - alert: ManyAuthorizationFailures
+        expr: sum(rate(django_http_responses_total_by_status_total{status=~"401|403"}[5m])) > 2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "High rate of 401/403 responses"
+          description: "Could be a broken client, expired tokens, or probing."

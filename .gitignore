@@ -10,3 +10,7 @@ media/
 *.log
 *.sqlite3
 .DS_Store
+staticfiles/
+.coverage
+htmlcov/
+.ruff_cache/

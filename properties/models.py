@@ -1,5 +1,6 @@
 
 from django.db import models
+
 from accounts.models import User
 
 from .utils import property_image_path
@@ -94,7 +95,7 @@ class Property(models.Model):
 
     def __str__(self):
         return self.title
-    
+
 class PropertyImage(models.Model):
 
     property = models.ForeignKey(
